@@ -1,0 +1,56 @@
+name: clips
+on:
+  workflow_dispatch:
+    inputs:
+      queries:
+        default: "mountain clouds, mountain fog, mountain lake"
+permissions:
+  contents: write
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          KEY: ${{ secrets.PIXABAY_API_KEY }}
+          QUERIES: ${{ inputs.queries }}
+          URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}
+        run: |
+          git clone -q $URL old
+          mkdir out
+          git -C old show origin/clips:used.txt > out/used.txt 2>/dev/null || true
+          touch out/used.txt
+          python3 - <<'EOF'
+          import os, json, urllib.request as r, urllib.parse as p
+          o = r.build_opener()
+          o.addheaders = [("User-Agent", "Mozilla/5.0")]
+          r.install_opener(o)
+          used = set(open("out/used.txt").read().split())
+          qs = [q.strip() for q in os.environ["QUERIES"].split(",") if q.strip()]
+          bad = set("people person man woman house building church castle village city town animal bird birds cross road boat".split())
+          total = 0
+          for q in qs:
+              args = {"key": os.environ["KEY"].strip(), "q": q, "video_type": "film", "safesearch": "true", "per_page": 100}
+              hits = json.load(r.urlopen("https://pixabay.com/api/videos/?" + p.urlencode(args)))["hits"]
+              n = 0
+              for h in hits:
+                  i = str(h["id"])
+                  tags = set(h["tags"].lower().replace(",", " ").split())
+                  if n >= 3 or i in used or tags & bad or h["duration"] < 7:
+                      continue
+                  ok = [v for v in h["videos"].values() if v["url"] and min(v["width"], v["height"]) >= 1080 and v["size"] < 60000000]
+                  if not ok:
+                      continue
+                  r.urlretrieve(min(ok, key=lambda v: v["size"])["url"], f"out/{i}.mp4")
+                  used.add(i)
+                  n += 1
+                  total += 1
+          open("out/used.txt", "w").write("\n".join(sorted(used)))
+          assert total, "no clips found"
+          EOF
+          cd out
+          git init -q -b clips
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add .
+          git commit -qm clips
+          git push -qf $URL clips
